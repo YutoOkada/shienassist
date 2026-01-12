@@ -1,0 +1,721 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  onAuthStateChanged,
+  signInWithCustomToken
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  addDoc, 
+  query, 
+  orderBy, 
+  onSnapshot, 
+  serverTimestamp, 
+  where
+} from 'firebase/firestore';
+import { 
+  Mic, 
+  Camera, 
+  PenTool, 
+  Send, 
+  User, 
+  Activity, 
+  MessageSquare, 
+  History, 
+  AlertCircle, 
+  ChevronLeft, 
+  Save, 
+  Search,
+  LogOut,
+  FileText,
+  BrainCircuit,
+  LayoutDashboard,
+  LogIn
+} from 'lucide-react';
+
+// --- Firebase Initialization (Using global variables) ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// --- Components ---
+
+/**
+ * Main Application Component
+ */
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [view, setView] = useState('LOGIN'); // LOGIN, DASHBOARD, RECORD_USER_SELECT, RECORD_METHOD, RECORD_INPUT, RECORD_SUMMARY, ANALYSIS_USER_SELECT, PERSONAL_PAGE
+  const [selectedBeneficiary, setSelectedBeneficiary] = useState(null);
+  const [inputMethod, setInputMethod] = useState(null); // 'TEXT', 'VOICE', 'PHOTO'
+  const [recordingData, setRecordingData] = useState({ note: '', type: '', category: '一般' });
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [loginError, setLoginError] = useState('');
+
+  // Auth Effect - Try Auto Login first
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          // Attempt silent auto-login, but don't block UI if it fails/hangs
+          // The user can use the manual button
+          signInAnonymously(auth).catch(e => console.log("Auto login skipped or failed", e));
+        }
+      } catch (error) {
+        console.error("Auth init error:", error);
+      }
+    };
+    initAuth();
+    
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      if (u) {
+        setView('DASHBOARD');
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Manual Login Handler
+  const handleLogin = async () => {
+    setIsLoggingIn(true);
+    setLoginError('');
+    try {
+      await signInAnonymously(auth);
+      // onAuthStateChanged will handle the view switch
+    } catch (error) {
+      console.error("Login failed", error);
+      setLoginError("ログインできませんでした。再読み込みしてください。");
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  // Navigation Helpers
+  const goHome = () => {
+    setView('DASHBOARD');
+    setSelectedBeneficiary(null);
+    setInputMethod(null);
+    setRecordingData({ note: '', type: '', category: '一般' });
+  };
+
+  const handleLogout = () => {
+    auth.signOut();
+    setView('LOGIN');
+  };
+
+  // Render Logic based on View State
+  if (!user) return <LoginScreen onLogin={handleLogin} isLoading={isLoggingIn} error={loginError} />;
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-800 font-sans max-w-md mx-auto shadow-2xl overflow-hidden border-x border-slate-200 relative">
+      {/* Header */}
+      {view !== 'LOGIN' && (
+        <header className="bg-blue-600 text-white p-4 flex justify-between items-center shadow-md sticky top-0 z-10">
+          <div className="flex items-center gap-2">
+            {view !== 'DASHBOARD' && (
+              <button onClick={goHome} className="p-1 hover:bg-blue-500 rounded-full transition">
+                <ChevronLeft size={24} />
+              </button>
+            )}
+            <h1 className="font-bold text-lg tracking-wide">支援アシストくん</h1>
+          </div>
+          <button onClick={handleLogout} className="text-xs bg-blue-700 px-3 py-1 rounded-full hover:bg-blue-800 transition">
+            ログアウト
+          </button>
+        </header>
+      )}
+
+      {/* Main Content Area */}
+      <main className="h-[calc(100vh-64px)] overflow-y-auto pb-20 scrollbar-hide">
+        {/* Note: LoginScreen is handled above to cover full screen if needed, but safe here too if logic changes */}
+        {view === 'LOGIN' && <LoginScreen onLogin={handleLogin} isLoading={isLoggingIn} error={loginError} />}
+        
+        {view === 'DASHBOARD' && (
+          <Dashboard 
+            onRecordClick={() => setView('RECORD_USER_SELECT')}
+            onAnalyzeClick={() => setView('ANALYSIS_USER_SELECT')}
+            user={user}
+          />
+        )}
+        
+        {/* Recording Flow */}
+        {view === 'RECORD_USER_SELECT' && (
+          <UserSelectionScreen 
+            title="記録する利用者を選択"
+            onSelect={(u) => { setSelectedBeneficiary(u); setView('RECORD_METHOD'); }}
+            user={user}
+          />
+        )}
+        {view === 'RECORD_METHOD' && (
+          <RecordingMethodScreen 
+            onSelect={(method) => { setInputMethod(method); setView('RECORD_INPUT'); }}
+            beneficiary={selectedBeneficiary}
+          />
+        )}
+        {view === 'RECORD_INPUT' && (
+          <InputScreen 
+            method={inputMethod}
+            beneficiary={selectedBeneficiary}
+            onNext={(data) => { setRecordingData(data); setView('RECORD_SUMMARY'); }}
+          />
+        )}
+        {view === 'RECORD_SUMMARY' && (
+          <SummaryScreen 
+            data={recordingData}
+            beneficiary={selectedBeneficiary}
+            onSave={() => { goHome(); }} // Save handled inside component, just nav back
+            onBack={() => setView('RECORD_INPUT')}
+            user={user}
+          />
+        )}
+
+        {/* Analysis Flow */}
+        {view === 'ANALYSIS_USER_SELECT' && (
+          <UserSelectionScreen 
+            title="分析・確認する利用者を選択"
+            onSelect={(u) => { setSelectedBeneficiary(u); setView('PERSONAL_PAGE'); }}
+            user={user}
+          />
+        )}
+        {view === 'PERSONAL_PAGE' && (
+          <PersonalPage 
+            beneficiary={selectedBeneficiary}
+            user={user}
+          />
+        )}
+      </main>
+    </div>
+  );
+}
+
+// --- Sub-Components ---
+
+function LoginScreen({ onLogin, isLoading, error }) {
+  return (
+    <div className="flex flex-col items-center justify-center h-screen bg-gradient-to-br from-blue-500 to-indigo-600 text-white p-6">
+      <div className="w-24 h-24 bg-white rounded-full flex items-center justify-center mb-6 shadow-xl text-blue-600">
+        <Activity size={48} />
+      </div>
+      <h1 className="text-3xl font-bold mb-2">支援アシストくん</h1>
+      <p className="text-blue-100 mb-8 text-center">支援の記録とAI分析を<br/>もっと身近に、もっと簡単に。</p>
+      
+      <button 
+        onClick={onLogin}
+        disabled={isLoading}
+        className="bg-white text-blue-600 font-bold py-3 px-8 rounded-full shadow-lg hover:bg-blue-50 transition active:scale-95 disabled:opacity-70 disabled:cursor-not-allowed flex items-center gap-2"
+      >
+        {isLoading ? (
+          <span className="animate-pulse">接続中...</span>
+        ) : (
+          <>
+            <LogIn size={20} />
+            利用を開始する
+          </>
+        )}
+      </button>
+
+      {error && (
+        <div className="mt-4 text-red-200 bg-red-500/20 px-4 py-2 rounded text-sm">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Dashboard({ onRecordClick, onAnalyzeClick, user }) {
+  // Mock recent events
+  const events = [
+    { time: '10:00', text: '朝のミーティング' },
+    { time: '11:30', text: '昼食準備' },
+    { time: '14:00', text: 'レクリエーション' },
+  ];
+
+  return (
+    <div className="p-6 space-y-8">
+      <div className="text-center space-y-2">
+        <h2 className="text-2xl font-bold text-slate-800">こんにちは</h2>
+        <p className="text-slate-500 text-sm">今日の業務を始めましょう</p>
+      </div>
+
+      <div className="grid grid-cols-2 gap-4">
+        <button 
+          onClick={onRecordClick}
+          className="flex flex-col items-center justify-center p-6 bg-white rounded-2xl shadow-lg border border-blue-100 active:scale-95 transition-all hover:shadow-xl group"
+        >
+          <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mb-3 group-hover:bg-green-200 transition">
+            <PenTool className="text-green-600" size={32} />
+          </div>
+          <span className="font-bold text-lg text-slate-700">記録する</span>
+          <span className="text-xs text-slate-400 mt-1">日々の支援ログ</span>
+        </button>
+
+        <button 
+          onClick={onAnalyzeClick}
+          className="flex flex-col items-center justify-center p-6 bg-white rounded-2xl shadow-lg border border-blue-100 active:scale-95 transition-all hover:shadow-xl group"
+        >
+          <div className="w-16 h-16 bg-indigo-100 rounded-full flex items-center justify-center mb-3 group-hover:bg-indigo-200 transition">
+            <LayoutDashboard className="text-indigo-600" size={32} />
+          </div>
+          <span className="font-bold text-lg text-slate-700">分析する</span>
+          <span className="text-xs text-slate-400 mt-1">AIによる確認</span>
+        </button>
+      </div>
+
+      <div className="bg-white rounded-xl shadow p-4 border border-slate-100">
+        <h3 className="font-bold text-slate-700 mb-3 flex items-center gap-2">
+          <History size={18} /> 本日のEVENT
+        </h3>
+        <ul className="space-y-3">
+          {events.map((e, i) => (
+            <li key={i} className="flex items-center gap-3 text-sm border-b border-slate-50 last:border-0 pb-2 last:pb-0">
+              <span className="bg-slate-100 text-slate-600 px-2 py-1 rounded text-xs font-mono">{e.time}</span>
+              <span className="text-slate-700">{e.text}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function UserSelectionScreen({ title, onSelect, user }) {
+  // Mock users - in a real app, this would come from Firestore
+  const [users, setUsers] = useState([
+    { id: 'u1', name: '佐藤 太郎', age: 78, level: '要介護2', image: null },
+    { id: 'u2', name: '鈴木 花子', age: 82, level: '要介護3', image: null },
+    { id: 'u3', name: '田中 一郎', age: 75, level: '要介護1', image: null },
+    { id: 'u4', name: '高橋 優子', age: 88, level: '要介護4', image: null },
+    { id: 'u5', name: '伊藤 健太', age: 80, level: '要介護2', image: null },
+    { id: 'u6', name: '渡辺 さくら', age: 90, level: '要介護5', image: null },
+  ]);
+
+  return (
+    <div className="p-4">
+      <h2 className="text-xl font-bold text-center mb-6 text-slate-700">{title}</h2>
+      
+      <div className="mb-4 relative">
+        <Search className="absolute left-3 top-3 text-slate-400" size={20} />
+        <input 
+          type="text" 
+          placeholder="人を検索..." 
+          className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 shadow-sm focus:ring-2 focus:ring-blue-500 outline-none transition"
+        />
+      </div>
+
+      <div className="grid grid-cols-2 gap-4">
+        {users.map((u) => (
+          <button
+            key={u.id}
+            onClick={() => onSelect(u)}
+            className="flex flex-col items-center p-4 bg-white rounded-xl border border-slate-200 shadow-sm hover:shadow-md active:scale-95 transition"
+          >
+            <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mb-3 text-slate-400 overflow-hidden">
+               {/* Using an icon as a placeholder for user photo */}
+               <User size={32} />
+            </div>
+            <span className="font-bold text-slate-700">{u.name}</span>
+            <span className="text-xs text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full mt-1">{u.level}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function RecordingMethodScreen({ onSelect, beneficiary }) {
+  return (
+    <div className="p-6 flex flex-col items-center justify-center h-full space-y-6">
+      <div className="text-center mb-4">
+        <h2 className="text-xl font-bold text-slate-800">{beneficiary.name}様</h2>
+        <p className="text-slate-500">記録方法を選択してください</p>
+      </div>
+
+      <button 
+        onClick={() => onSelect('TEXT')}
+        className="w-full max-w-xs p-5 bg-white rounded-2xl shadow-md border border-slate-100 flex items-center gap-4 active:bg-slate-50 transition group"
+      >
+        <div className="w-12 h-12 bg-blue-100 rounded-full flex items-center justify-center text-blue-600 group-hover:bg-blue-200">
+          <FileText size={24} />
+        </div>
+        <div className="text-left">
+          <div className="font-bold text-slate-700">文字化 (テキスト)</div>
+          <div className="text-xs text-slate-400">キーボードで入力</div>
+        </div>
+      </button>
+
+      <button 
+        onClick={() => onSelect('VOICE')}
+        className="w-full max-w-xs p-5 bg-white rounded-2xl shadow-md border border-slate-100 flex items-center gap-4 active:bg-slate-50 transition group"
+      >
+        <div className="w-12 h-12 bg-pink-100 rounded-full flex items-center justify-center text-pink-600 group-hover:bg-pink-200">
+          <Mic size={24} />
+        </div>
+        <div className="text-left">
+          <div className="font-bold text-slate-700">音声入力</div>
+          <div className="text-xs text-slate-400">話して記録を作成</div>
+        </div>
+      </button>
+
+      <button 
+        onClick={() => onSelect('PHOTO')}
+        className="w-full max-w-xs p-5 bg-white rounded-2xl shadow-md border border-slate-100 flex items-center gap-4 active:bg-slate-50 transition group"
+      >
+        <div className="w-12 h-12 bg-orange-100 rounded-full flex items-center justify-center text-orange-600 group-hover:bg-orange-200">
+          <Camera size={24} />
+        </div>
+        <div className="text-left">
+          <div className="font-bold text-slate-700">カメラ・写真</div>
+          <div className="text-xs text-slate-400">画像で記録を残す</div>
+        </div>
+      </button>
+    </div>
+  );
+}
+
+function InputScreen({ method, beneficiary, onNext }) {
+  const [text, setText] = useState('');
+  const [category, setCategory] = useState('食事'); // Default category
+  const [isListening, setIsListening] = useState(false);
+  const recognitionRef = useRef(null);
+
+  const categories = ['食事', '排泄', '入浴', 'バイタル', '服薬', 'その他'];
+
+  const handleNext = () => {
+    if (!text && method !== 'PHOTO') return; // Basic validation
+    onNext({
+      note: text,
+      type: method,
+      category: category,
+      timestamp: new Date() // Temporary client-side timestamp for preview
+    });
+  };
+
+  // Mock Voice Recognition
+  const toggleListening = () => {
+    if (isListening) {
+      setIsListening(false);
+    } else {
+      setIsListening(true);
+      // Simulate speech-to-text delay
+      setTimeout(() => {
+        setText(prev => prev + (prev ? ' ' : '') + "食欲はありましたが、少し疲れ気味のようです。");
+        setIsListening(false);
+      }, 2000);
+    }
+  };
+
+  return (
+    <div className="p-6 h-full flex flex-col">
+      <div className="flex-1">
+        <h2 className="text-xl font-bold mb-4 flex items-center gap-2">
+          {method === 'TEXT' && <FileText className="text-blue-500"/>}
+          {method === 'VOICE' && <Mic className="text-pink-500"/>}
+          {method === 'PHOTO' && <Camera className="text-orange-500"/>}
+          <span>{beneficiary.name}様の記録</span>
+        </h2>
+
+        {/* Category Selector */}
+        <div className="mb-6 overflow-x-auto pb-2 scrollbar-hide">
+          <div className="flex gap-2">
+            {categories.map(c => (
+              <button
+                key={c}
+                onClick={() => setCategory(c)}
+                className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap transition ${
+                  category === c 
+                    ? 'bg-blue-600 text-white shadow-md' 
+                    : 'bg-white text-slate-600 border border-slate-200'
+                }`}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Input Area */}
+        <div className="bg-white rounded-2xl shadow-inner border border-slate-200 p-4 min-h-[200px] relative">
+          {method === 'PHOTO' ? (
+             <div className="flex flex-col items-center justify-center h-48 border-2 border-dashed border-slate-300 rounded-xl bg-slate-50 text-slate-400">
+                <Camera size={48} className="mb-2" />
+                <p>タップして写真を撮影/アップロード</p>
+                {/* Visual placeholder only */}
+                <input type="file" className="opacity-0 absolute inset-0 w-full h-full cursor-pointer" onChange={(e) => setText(`画像: ${e.target.files[0]?.name || 'photo.jpg'}`)}/>
+             </div>
+          ) : (
+            <>
+              <textarea
+                className="w-full h-full resize-none outline-none text-lg bg-transparent"
+                placeholder={method === 'VOICE' ? "マイクボタンを押して話してください..." : "記録を入力してください..."}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+              />
+              {method === 'VOICE' && (
+                <button 
+                  onClick={toggleListening}
+                  className={`absolute bottom-4 right-4 p-4 rounded-full shadow-lg transition-all ${
+                    isListening ? 'bg-red-500 text-white animate-pulse' : 'bg-blue-600 text-white hover:bg-blue-700'
+                  }`}
+                >
+                  <Mic size={24} />
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      <button 
+        onClick={handleNext}
+        disabled={!text && method !== 'PHOTO'}
+        className="w-full bg-blue-600 text-white font-bold py-4 rounded-xl shadow-lg hover:bg-blue-700 active:scale-95 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+      >
+        確認画面へ <ChevronLeft className="rotate-180" size={20} />
+      </button>
+    </div>
+  );
+}
+
+function SummaryScreen({ data, beneficiary, onSave, onBack, user }) {
+  const [isSaving, setIsSaving] = useState(false);
+
+  const handleSave = async () => {
+    setIsSaving(true);
+    try {
+      // Rule 1: Correct Path
+      const collectionRef = collection(db, 'artifacts', appId, 'public', 'data', 'care_records');
+      
+      await addDoc(collectionRef, {
+        userId: beneficiary.id,
+        userName: beneficiary.name,
+        staffId: user.uid,
+        category: data.category,
+        content: data.note,
+        type: data.type,
+        createdAt: serverTimestamp(),
+      });
+      
+      onSave(); // Navigate back home
+    } catch (error) {
+      console.error("Error saving document: ", error);
+      alert("保存に失敗しました。");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <div className="p-6 h-full flex flex-col items-center justify-center">
+      <div className="bg-white p-6 rounded-2xl shadow-xl w-full max-w-sm mb-8 border border-slate-100 relative overflow-hidden">
+        <div className="absolute top-0 left-0 w-full h-2 bg-blue-500"></div>
+        <h2 className="text-xl font-bold text-center mb-6 text-slate-800">記録のまとめ</h2>
+        
+        <div className="space-y-4">
+          <div className="flex border-b border-slate-100 pb-2">
+            <span className="w-16 text-slate-400 text-sm font-bold">誰</span>
+            <span className="font-bold text-slate-700 flex-1">{beneficiary.name} 様</span>
+          </div>
+          <div className="flex border-b border-slate-100 pb-2">
+            <span className="w-16 text-slate-400 text-sm font-bold">何</span>
+            <span className="font-bold text-blue-600 flex-1">{data.category}</span>
+          </div>
+          <div className="flex flex-col">
+            <span className="text-slate-400 text-sm font-bold mb-1">詳細</span>
+            <div className="bg-slate-50 p-3 rounded-lg text-slate-700 text-sm min-h-[80px]">
+              {data.note}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex gap-4 w-full max-w-sm">
+        <button 
+          onClick={onBack}
+          className="flex-1 bg-slate-200 text-slate-700 font-bold py-3 rounded-xl hover:bg-slate-300 transition"
+        >
+          修正する
+        </button>
+        <button 
+          onClick={handleSave}
+          disabled={isSaving}
+          className="flex-2 flex-grow bg-blue-600 text-white font-bold py-3 rounded-xl shadow-lg hover:bg-blue-700 transition flex items-center justify-center gap-2"
+        >
+          {isSaving ? '送信中...' : 'データバンクへ送信'} <Send size={18} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PersonalPage({ beneficiary, user }) {
+  const [activeTab, setActiveTab] = useState('INFO'); // INFO, CHAT
+  const [records, setRecords] = useState([]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatMessages, setChatMessages] = useState([
+    { role: 'system', text: `AIアシスタントです。${beneficiary.name}様の過去の記録に基づき回答します。何か気になることはありますか？` }
+  ]);
+
+  // Fetch records
+  useEffect(() => {
+    if (!beneficiary) return;
+    
+    // Rule 1: Correct Path
+    const q = query(
+      collection(db, 'artifacts', appId, 'public', 'data', 'care_records'),
+      where('userId', '==', beneficiary.id),
+      orderBy('createdAt', 'desc')
+    );
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setRecords(docs);
+    }, (error) => {
+        console.error("Fetch error:", error); // Error callback required
+    });
+
+    return () => unsubscribe();
+  }, [beneficiary]);
+
+  const handleSendMessage = () => {
+    if (!chatInput.trim()) return;
+    const newMsg = { role: 'user', text: chatInput };
+    setChatMessages([...chatMessages, newMsg]);
+    setChatInput('');
+    
+    // Mock AI Response
+    setTimeout(() => {
+        setChatMessages(prev => [...prev, { 
+            role: 'system', 
+            text: `「${newMsg.text}」について過去データを分析しました。最近、夕方の時間帯に疲労を訴える記録が増えています（3件）。睡眠時間の調整を検討してはいかがでしょうか。` 
+        }]);
+    }, 1000);
+  };
+
+  return (
+    <div className="flex flex-col h-full bg-slate-50">
+      {/* Top Info Card */}
+      <div className="bg-white p-4 shadow-sm border-b border-slate-200 z-10">
+        <div className="flex items-start gap-4">
+          <div className="w-16 h-16 bg-slate-200 rounded-full flex items-center justify-center text-slate-500 shrink-0">
+            <User size={32} />
+          </div>
+          <div>
+            <h2 className="text-xl font-bold text-slate-800">{beneficiary.name} 様</h2>
+            <div className="flex gap-2 text-sm text-slate-500 mt-1">
+              <span className="bg-blue-50 text-blue-700 px-2 py-0.5 rounded border border-blue-100">{beneficiary.level}</span>
+              <span>82歳 / 女性</span>
+            </div>
+            <p className="text-xs text-slate-400 mt-2 line-clamp-1">特記事項: 左足に麻痺あり。食事は見守りが必要。</p>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content Area - Scrollable */}
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        
+        {/* AI Analysis / Alert Box (異変の確認) */}
+        <div className="bg-white rounded-xl shadow-sm border border-orange-100 p-4 relative overflow-hidden">
+          <div className="absolute top-0 left-0 w-1 h-full bg-orange-400"></div>
+          <div className="flex justify-between items-start mb-2">
+            <h3 className="font-bold text-slate-700 flex items-center gap-2">
+              <BrainCircuit className="text-orange-500" size={20} />
+              AI 提案・異変検知
+            </h3>
+            <span className="bg-orange-100 text-orange-600 text-xs font-bold px-2 py-1 rounded-full animate-pulse">要注意</span>
+          </div>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            最近の記録から<span className="font-bold text-orange-600">食欲低下の傾向</span>が見られます。
+            <br/>過去3日間で「残食」のキーワードが頻出しています。
+          </p>
+          <div className="mt-3 flex gap-2">
+            <button className="text-xs bg-slate-100 hover:bg-slate-200 text-slate-600 px-3 py-1.5 rounded transition">詳細を確認</button>
+            <button className="text-xs bg-orange-50 hover:bg-orange-100 text-orange-600 px-3 py-1.5 rounded transition border border-orange-200">ケアプランを見直す</button>
+          </div>
+        </div>
+
+        {/* Individual Support Process Flow */}
+        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
+            <h3 className="font-bold text-slate-700 mb-2 text-sm">個別支援対応の流れ</h3>
+            <div className="flex items-center gap-2 text-xs text-slate-500 overflow-x-auto pb-2">
+                <div className="bg-blue-50 px-3 py-2 rounded border border-blue-100 whitespace-nowrap">異変検知</div>
+                <div className="text-slate-300">→</div>
+                <div className="bg-slate-50 px-3 py-2 rounded border border-slate-100 whitespace-nowrap">スタッフ共有</div>
+                <div className="text-slate-300">→</div>
+                <div className="bg-slate-50 px-3 py-2 rounded border border-slate-100 whitespace-nowrap">プラン変更</div>
+            </div>
+        </div>
+
+        {/* AI Chat Bot Section */}
+        <div className="bg-white rounded-xl shadow-lg border border-indigo-100 flex flex-col h-80">
+          <div className="p-3 border-b border-indigo-50 bg-indigo-50/50 rounded-t-xl flex justify-between items-center">
+            <h3 className="font-bold text-indigo-900 flex items-center gap-2 text-sm">
+              <MessageSquare size={16} /> AI Chat Bot (パーソナル)
+            </h3>
+          </div>
+          
+          <div className="flex-1 overflow-y-auto p-3 space-y-3 bg-slate-50/30">
+            {chatMessages.map((msg, idx) => (
+              <div key={idx} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                <div className={`max-w-[80%] rounded-lg p-3 text-sm ${
+                  msg.role === 'user' 
+                    ? 'bg-blue-600 text-white rounded-br-none' 
+                    : 'bg-white border border-slate-200 text-slate-700 rounded-bl-none shadow-sm'
+                }`}>
+                  {msg.text}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="p-2 border-t border-slate-100 flex gap-2">
+            <input 
+              type="text" 
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              placeholder="AIに質問する..."
+              className="flex-1 bg-slate-100 border-0 rounded-full px-4 py-2 text-sm focus:ring-2 focus:ring-indigo-200 outline-none"
+              onKeyPress={(e) => e.key === 'Enter' && handleSendMessage()}
+            />
+            <button 
+              onClick={handleSendMessage}
+              className="bg-indigo-600 text-white p-2 rounded-full hover:bg-indigo-700 transition"
+            >
+              <Send size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* Past Data Records */}
+        <div className="space-y-3">
+          <h3 className="font-bold text-slate-700 text-sm flex items-center gap-2">
+             <History size={16} /> 過去データ (きろく)
+          </h3>
+          {records.length === 0 ? (
+            <div className="text-center text-slate-400 py-4 text-sm">記録がまだありません</div>
+          ) : (
+            records.map((rec) => (
+              <div key={rec.id} className="bg-white p-3 rounded-lg border border-slate-200 shadow-sm text-sm">
+                <div className="flex justify-between mb-1">
+                  <span className="font-bold text-blue-600 text-xs px-2 py-0.5 bg-blue-50 rounded-full">{rec.category}</span>
+                  <span className="text-slate-400 text-xs">
+                    {rec.createdAt?.seconds ? new Date(rec.createdAt.seconds * 1000).toLocaleString('ja-JP', { month: 'short', day: 'numeric', hour: '2-digit', minute:'2-digit' }) : 'Just now'}
+                  </span>
+                </div>
+                <p className="text-slate-700">{rec.content}</p>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
